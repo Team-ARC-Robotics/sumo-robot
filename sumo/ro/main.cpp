@@ -1,546 +1,732 @@
-const int switchPin = 2;
+const bool LEFT_MOTOR_REVERSED  = true;
+const bool RIGHT_MOTOR_REVERSED = true;
 
-unsigned long timer = 0;
+const uint8_t SWITCH_ACTIVE_LEVEL = HIGH;
 
-bool algorithmEnabled = false;
-bool previousAlgorithmState = false;
+const unsigned long SWITCH_DEBOUNCE_MS = 25UL;
+const unsigned long START_HOLD_MS = 4000UL;
 
-const int frontLeftIRPin = 3;
-const int frontRightIRPin = 4;
-const int backLeftIRPin = 5;
-const int backRightIRPin = 12;
+const unsigned long MIN_RETREAT_MS = 300UL;
+const unsigned long MAX_RETREAT_MS = 1000UL;
+const unsigned long TURN_DURATION_MS = 300UL;
 
-bool frontLeftBorder = false;
+const float MAX_ENGAGEMENT_DISTANCE_CM = 70.0f;
+const float MIN_ENGAGEMENT_DISTANCE_CM = 2.0f;
+
+const unsigned long ULTRASONIC_INTERVAL_MS = 65UL;
+const unsigned long ULTRASONIC_TIMEOUT_US = 12000UL;
+const unsigned long TRIGGER_PULSE_US = 12UL;
+
+#define DEBUG_ENABLED 1
+const unsigned long DEBUG_INTERVAL_MS = 300UL;
+
+const uint8_t switchPin = 2;
+
+const uint8_t frontLeftIRPin  = 3;
+const uint8_t frontRightIRPin = 4;
+const uint8_t backLeftIRPin   = 5;
+const uint8_t backRightIRPin  = 12;
+
+const uint8_t trigPin = 6;
+const uint8_t echoPin = 7;
+
+const uint8_t motorLeftPin1  = 8;
+const uint8_t motorLeftPin2  = 9;
+const uint8_t motorRightPin1 = 10;
+const uint8_t motorRightPin2 = 11;
+
+uint8_t safeLevelFrontLeft  = LOW;
+uint8_t safeLevelFrontRight = LOW;
+uint8_t safeLevelBackLeft   = LOW;
+uint8_t safeLevelBackRight  = LOW;
+
+uint8_t rawFrontLeft  = LOW;
+uint8_t rawFrontRight = LOW;
+uint8_t rawBackLeft   = LOW;
+uint8_t rawBackRight  = LOW;
+
+bool frontLeftBorder  = false;
 bool frontRightBorder = false;
-bool backLeftBorder = false;
-bool backRightBorder = false;
+bool backLeftBorder   = false;
+bool backRightBorder  = false;
 
-const int trigPin = 6;
-const int echoPin = 7;
+bool frontEdge = false;
+bool backEdge  = false;
+bool leftEdge  = false;
+bool rightEdge = false;
+bool anyEdge   = false;
 
-float opponentDistance = -1;
+uint8_t currentIRMask = 0;
 
+float opponentDistance = -1.0f;
 bool opponentDetected = false;
 
-const int maxEngagementDistance = 90;
+bool ultrasonicHasValidReading = false;
 
+enum UltrasonicState : uint8_t {
+  US_IDLE,
+  US_TRIGGER_HIGH,
+  US_WAIT_FOR_RISE,
+  US_WAIT_FOR_FALL
+};
 
-unsigned long lastUltrasonicTime = 0;
+UltrasonicState ultrasonicState = US_IDLE;
 
-const unsigned long ultrasonicInterval = 60;
+unsigned long lastUltrasonicPingMs = 0;
+unsigned long ultrasonicStateStartUs = 0;
+unsigned long echoStartUs = 0;
 
-const int motorLeftPin1 = 8;
-const int motorLeftPin2 = 9;
+bool algorithmEnabled = false;
 
-const int motorRightPin1 = 10;
-const int motorRightPin2 = 11;
+bool rawSwitchActive = false;
+bool stableSwitchActive = false;
 
+unsigned long lastSwitchChangeMs = 0;
 
-unsigned long lastDebugTime = 0;
+bool startTimerRunning = false;
+unsigned long startTimerMs = 0;
 
-const unsigned long debugInterval = 5000;
-
-String currentState = "STOPPED";
-
-String leftMotorState = "STOPPED";
-String rightMotorState = "STOPPED";
-
-const unsigned long retreatDuration = 300;
-
-
-const unsigned long turnDuration = 250;
-
-enum EdgePhase {
+enum EdgePhase : uint8_t {
   EDGE_IDLE,
   EDGE_RETREAT,
-  EDGE_TURN
+  EDGE_TURN,
+  EDGE_BLOCKED
 };
 
 EdgePhase edgePhase = EDGE_IDLE;
-
-unsigned long edgePhaseStart = 0;
-
-// Escape directions
+unsigned long edgePhaseStartMs = 0;
 
 bool retreatBackward = true;
 bool turnClockwise = true;
-bool escapeNeedsTurn = false;
+
+bool nextFallbackTurnClockwise = true;
+
+enum MotorState : uint8_t {
+  MOTOR_STOPPED,
+  MOTOR_FORWARD,
+  MOTOR_BACKWARD,
+  MOTOR_ROTATE_CW,
+  MOTOR_ROTATE_CCW
+};
+
+MotorState motorState = MOTOR_STOPPED;
+
+#if DEBUG_ENABLED
+unsigned long lastDebugMs = 0;
+#endif
+
+void calibrateIRSensors();
+void readIRSensors();
+void updateSwitch();
+void updateUltrasonic();
+void finishUltrasonicMeasurement(unsigned long echoDurationUs);
+
+uint8_t countActiveSensors();
+uint8_t countFrontSensors();
+uint8_t countRearSensors();
+uint8_t countLeftSensors();
+uint8_t countRightSensors();
+
+void chooseTurnFromCurrentPattern();
+void startEdgeEscape();
+void switchToTurnEscape();
+void updateMovement();
+void enterBlockedState();
+
+void setDrive(bool leftForward, bool rightForward);
+void moveForward();
+void moveBackward();
+void rotateClockwise();
+void rotateCounterClockwise();
+void stopMotors();
+
+#if DEBUG_ENABLED
+void printDebugStatus();
+#endif
 
 void setup() {
 
-  Serial.begin(9600);
-
-  Serial.println();
-  Serial.println("================================");
-  Serial.println("     SUMO ARC ROBOT STARTED     ");
-  Serial.println("================================");
-
-
   pinMode(switchPin, INPUT);
-
 
   pinMode(frontLeftIRPin, INPUT);
   pinMode(frontRightIRPin, INPUT);
-
   pinMode(backLeftIRPin, INPUT);
   pinMode(backRightIRPin, INPUT);
 
-
   pinMode(trigPin, OUTPUT);
   pinMode(echoPin, INPUT);
-
   digitalWrite(trigPin, LOW);
-
 
   pinMode(motorLeftPin1, OUTPUT);
   pinMode(motorLeftPin2, OUTPUT);
-
   pinMode(motorRightPin1, OUTPUT);
   pinMode(motorRightPin2, OUTPUT);
 
-
   stopMotors();
 
-  Serial.println("[SYSTEM] Initialization complete.");
-  Serial.println("[SYSTEM] Waiting for start switch...");
+#if DEBUG_ENABLED
+  Serial.begin(115200);
+  Serial.println(F("SUMO ROBOT READY"));
+  Serial.println(F("Keep all IR sensors on SAFE floor during startup."));
+#endif
 
+  calibrateIRSensors();
+  readIRSensors();
+
+#if DEBUG_ENABLED
+  Serial.print(F("SAFE RAW FL/FR/BL/BR="));
+  Serial.print(safeLevelFrontLeft);
+  Serial.print('/');
+  Serial.print(safeLevelFrontRight);
+  Serial.print('/');
+  Serial.print(safeLevelBackLeft);
+  Serial.print('/');
+  Serial.println(safeLevelBackRight);
+  Serial.println(F("D2 HIGH for 4 seconds = START; LOW = STOP"));
+#endif
+
+  rawSwitchActive =
+    (digitalRead(switchPin) == SWITCH_ACTIVE_LEVEL);
+
+  stableSwitchActive = rawSwitchActive;
+  lastSwitchChangeMs = millis();
+  lastUltrasonicPingMs = millis();
 }
-
 
 void loop() {
 
-  bool switchState = digitalRead(switchPin);
+  readIRSensors();
 
-  if (switchState == HIGH && !algorithmEnabled) {
+  updateSwitch();
 
-    if (timer == 0) {
+  updateUltrasonic();
 
-      timer = millis();
-
-    }
-
-    if (millis() - timer >= 4000) {
-
-      algorithmEnabled = true;
-
-      timer = 0;
-
-    }
-
+  if (!algorithmEnabled) {
+    edgePhase = EDGE_IDLE;
+    stopMotors();
   }
-
-  else if (switchState == LOW && algorithmEnabled) {
-
-    if (timer == 0) {
-
-      timer = millis();
-
-    }
-
-    if (millis() - timer >= 2000) {
-
-      algorithmEnabled = false;
-
-      timer = 0;
-
-    }
-
-  }
-
   else {
-
-    timer = 0;
-
+    updateMovement();
   }
 
+#if DEBUG_ENABLED
+  printDebugStatus();
+#endif
+}
 
-  if (algorithmEnabled != previousAlgorithmState) {
+void calibrateIRSensors() {
 
-    if (algorithmEnabled) {
+  const uint8_t samples = 31;
 
-      Serial.println("[SYSTEM] ALGORITHM ENABLED");
+  uint8_t highFL = 0;
+  uint8_t highFR = 0;
+  uint8_t highBL = 0;
+  uint8_t highBR = 0;
 
+  for (uint8_t i = 0; i < samples; i++) {
+
+    if (digitalRead(frontLeftIRPin) == HIGH) highFL++;
+    if (digitalRead(frontRightIRPin) == HIGH) highFR++;
+    if (digitalRead(backLeftIRPin) == HIGH) highBL++;
+    if (digitalRead(backRightIRPin) == HIGH) highBR++;
+
+    delay(4);
+  }
+
+  safeLevelFrontLeft =
+    (highFL > samples / 2) ? HIGH : LOW;
+
+  safeLevelFrontRight =
+    (highFR > samples / 2) ? HIGH : LOW;
+
+  safeLevelBackLeft =
+    (highBL > samples / 2) ? HIGH : LOW;
+
+  safeLevelBackRight =
+    (highBR > samples / 2) ? HIGH : LOW;
+}
+
+void readIRSensors() {
+
+  rawFrontLeft = digitalRead(frontLeftIRPin);
+  rawFrontRight = digitalRead(frontRightIRPin);
+  rawBackLeft = digitalRead(backLeftIRPin);
+  rawBackRight = digitalRead(backRightIRPin);
+
+  frontLeftBorder = (rawFrontLeft != safeLevelFrontLeft);
+  frontRightBorder = (rawFrontRight != safeLevelFrontRight);
+  backLeftBorder = (rawBackLeft != safeLevelBackLeft);
+  backRightBorder = (rawBackRight != safeLevelBackRight);
+
+  frontEdge = frontLeftBorder || frontRightBorder;
+  backEdge = backLeftBorder || backRightBorder;
+  leftEdge = frontLeftBorder || backLeftBorder;
+  rightEdge = frontRightBorder || backRightBorder;
+
+  anyEdge = frontEdge || backEdge;
+
+  currentIRMask = 0;
+  if (frontLeftBorder)  currentIRMask |= 0x01;
+  if (frontRightBorder) currentIRMask |= 0x02;
+  if (backLeftBorder)   currentIRMask |= 0x04;
+  if (backRightBorder)  currentIRMask |= 0x08;
+}
+
+uint8_t countActiveSensors() {
+  uint8_t count = 0;
+  if (frontLeftBorder)  count++;
+  if (frontRightBorder) count++;
+  if (backLeftBorder)   count++;
+  if (backRightBorder)  count++;
+  return count;
+}
+
+uint8_t countFrontSensors() {
+  return (uint8_t)frontLeftBorder + (uint8_t)frontRightBorder;
+}
+
+uint8_t countRearSensors() {
+  return (uint8_t)backLeftBorder + (uint8_t)backRightBorder;
+}
+
+uint8_t countLeftSensors() {
+  return (uint8_t)frontLeftBorder + (uint8_t)backLeftBorder;
+}
+
+uint8_t countRightSensors() {
+  return (uint8_t)frontRightBorder + (uint8_t)backRightBorder;
+}
+
+void updateSwitch() {
+
+  const unsigned long now = millis();
+  const bool newRawState =
+    (digitalRead(switchPin) == SWITCH_ACTIVE_LEVEL);
+
+  if (newRawState != rawSwitchActive) {
+    rawSwitchActive = newRawState;
+    lastSwitchChangeMs = now;
+  }
+
+  if (now - lastSwitchChangeMs >= SWITCH_DEBOUNCE_MS) {
+    stableSwitchActive = rawSwitchActive;
+  }
+
+  if (!algorithmEnabled) {
+
+    if (stableSwitchActive) {
+
+      if (!startTimerRunning) {
+        startTimerRunning = true;
+        startTimerMs = now;
+      }
+      else if (now - startTimerMs >= START_HOLD_MS) {
+        algorithmEnabled = true;
+        startTimerRunning = false;
+        edgePhase = EDGE_IDLE;
+        stopMotors();
+#if DEBUG_ENABLED
+        Serial.println(F("ALGORITHM ENABLED"));
+#endif
+      }
+
+    } else {
+      startTimerRunning = false;
+    }
+  }
+
+  else if (!stableSwitchActive) {
+    algorithmEnabled = false;
+    startTimerRunning = false;
+    edgePhase = EDGE_IDLE;
+    stopMotors();
+#if DEBUG_ENABLED
+    Serial.println(F("ALGORITHM DISABLED"));
+#endif
+  }
+}
+
+void finishUltrasonicMeasurement(unsigned long echoDurationUs) {
+
+  if (echoDurationUs == 0) {
+    opponentDistance = -1.0f;
+    opponentDetected = false;
+    ultrasonicHasValidReading = false;
+    return;
+  }
+
+  opponentDistance = (echoDurationUs * 0.0343f) / 2.0f;
+  ultrasonicHasValidReading = true;
+
+  opponentDetected =
+    (opponentDistance >= MIN_ENGAGEMENT_DISTANCE_CM &&
+     opponentDistance <= MAX_ENGAGEMENT_DISTANCE_CM);
+}
+
+void updateUltrasonic() {
+
+  const unsigned long nowUs = micros();
+  const unsigned long nowMs = millis();
+
+  switch (ultrasonicState) {
+
+    case US_IDLE:
+      if (nowMs - lastUltrasonicPingMs >= ULTRASONIC_INTERVAL_MS) {
+        lastUltrasonicPingMs = nowMs;
+        digitalWrite(trigPin, HIGH);
+        ultrasonicStateStartUs = nowUs;
+        ultrasonicState = US_TRIGGER_HIGH;
+      }
+      break;
+
+    case US_TRIGGER_HIGH:
+      if (nowUs - ultrasonicStateStartUs >= TRIGGER_PULSE_US) {
+        digitalWrite(trigPin, LOW);
+        ultrasonicStateStartUs = nowUs;
+        ultrasonicState = US_WAIT_FOR_RISE;
+      }
+      break;
+
+    case US_WAIT_FOR_RISE:
+      if (digitalRead(echoPin) == HIGH) {
+        echoStartUs = nowUs;
+        ultrasonicState = US_WAIT_FOR_FALL;
+      }
+      else if (nowUs - ultrasonicStateStartUs >= ULTRASONIC_TIMEOUT_US) {
+        finishUltrasonicMeasurement(0);
+        ultrasonicState = US_IDLE;
+      }
+      break;
+
+    case US_WAIT_FOR_FALL:
+      if (digitalRead(echoPin) == LOW) {
+        const unsigned long echoDuration = nowUs - echoStartUs;
+        finishUltrasonicMeasurement(echoDuration);
+        ultrasonicState = US_IDLE;
+      }
+      else if (nowUs - echoStartUs >= ULTRASONIC_TIMEOUT_US) {
+        finishUltrasonicMeasurement(0);
+        ultrasonicState = US_IDLE;
+      }
+      break;
+  }
+}
+
+void chooseTurnFromCurrentPattern() {
+
+  const uint8_t leftCount = countLeftSensors();
+  const uint8_t rightCount = countRightSensors();
+
+  if (leftCount > rightCount) {
+    turnClockwise = true;
+  }
+  else if (rightCount > leftCount) {
+    turnClockwise = false;
+  }
+  else {
+    turnClockwise = nextFallbackTurnClockwise;
+    nextFallbackTurnClockwise = !nextFallbackTurnClockwise;
+  }
+}
+
+void enterBlockedState() {
+  stopMotors();
+  edgePhase = EDGE_BLOCKED;
+#if DEBUG_ENABLED
+  Serial.println(F("ALL FOUR IR SENSORS BLACK - SAFETY STOP"));
+#endif
+}
+
+void startEdgeEscape() {
+
+  const uint8_t activeCount = countActiveSensors();
+  const uint8_t frontCount = countFrontSensors();
+  const uint8_t rearCount = countRearSensors();
+  const uint8_t leftCount = countLeftSensors();
+  const uint8_t rightCount = countRightSensors();
+
+  edgePhaseStartMs = millis();
+
+  if (activeCount == 4) {
+    enterBlockedState();
+    return;
+  }
+
+  if (frontCount > 0 && rearCount == 0) {
+
+    retreatBackward = true;
+
+    if (frontLeftBorder && !frontRightBorder) {
+      turnClockwise = true;
+    }
+    else if (frontRightBorder && !frontLeftBorder) {
+      turnClockwise = false;
+    }
+    else {
+      chooseTurnFromCurrentPattern();
     }
 
+    edgePhase = EDGE_RETREAT;
+    return;
+  }
+
+  if (rearCount > 0 && frontCount == 0) {
+
+    retreatBackward = false;
+
+    if (backLeftBorder && !backRightBorder) {
+      turnClockwise = false;
+    }
+    else if (backRightBorder && !backLeftBorder) {
+      turnClockwise = true;
+    }
     else {
+      chooseTurnFromCurrentPattern();
+    }
 
-      Serial.println("[SYSTEM] ALGORITHM DISABLED");
+    edgePhase = EDGE_RETREAT;
+    return;
+  }
 
-      edgePhase = EDGE_IDLE;
+  if (leftCount > rightCount) {
+    turnClockwise = true;
+  }
+  else if (rightCount > leftCount) {
+    turnClockwise = false;
+  }
+  else {
+    chooseTurnFromCurrentPattern();
+  }
 
+  edgePhase = EDGE_TURN;
+  edgePhaseStartMs = millis();
+}
+
+void switchToTurnEscape() {
+
+  chooseTurnFromCurrentPattern();
+
+  edgePhase = EDGE_TURN;
+  edgePhaseStartMs = millis();
+}
+
+void updateMovement() {
+
+  if (countActiveSensors() == 4) {
+    if (edgePhase != EDGE_BLOCKED) {
+      enterBlockedState();
+    }
+    else {
       stopMotors();
-
     }
-
-    previousAlgorithmState = algorithmEnabled;
-
+    return;
   }
 
-  frontLeftBorder = digitalRead(frontLeftIRPin) == LOW;
-
-  frontRightBorder = digitalRead(frontRightIRPin) == LOW;
-
-  backLeftBorder = digitalRead(backLeftIRPin) == LOW;
-
-  backRightBorder = digitalRead(backRightIRPin) == LOW;
-
-
-  bool frontEdge = frontLeftBorder || frontRightBorder;
-
-  bool backEdge = backLeftBorder || backRightBorder;
-
-  bool leftEdge = frontLeftBorder || backLeftBorder;
-
-  bool rightEdge = frontRightBorder || backRightBorder;
-
-  bool anyEdge = (
-    frontLeftBorder ||
-    frontRightBorder ||
-    backLeftBorder ||
-    backRightBorder
-  );
-
-  if (millis() - lastUltrasonicTime >= ultrasonicInterval) {
-
-    lastUltrasonicTime = millis();
-
-    digitalWrite(trigPin, LOW);
-    delayMicroseconds(2);
-
-    digitalWrite(trigPin, HIGH);
-    delayMicroseconds(10);
-
-    digitalWrite(trigPin, LOW);
-
-    unsigned long duration = pulseIn(echoPin, HIGH, 25000);
-
-    if (duration > 0) {
-
-      opponentDistance = duration * 0.0343 / 2.0;
-
-    }
-
-    else {
-
-      opponentDistance = -1;
-
-    }
-
-    opponentDetected = (
-      opponentDistance > 0 &&
-      opponentDistance <= maxEngagementDistance
-    );
-
+  if (edgePhase == EDGE_IDLE && anyEdge) {
+    startEdgeEscape();
   }
 
-  if (algorithmEnabled) {
+  switch (edgePhase) {
 
+    case EDGE_RETREAT: {
 
-    if (anyEdge && edgePhase == EDGE_IDLE) {
+      const unsigned long elapsed = millis() - edgePhaseStartMs;
 
-      if (frontEdge && !backEdge) {
+      const bool dangerousRetreatSide =
+        retreatBackward ? backEdge : frontEdge;
 
-        retreatBackward = true;
-
+      if (dangerousRetreatSide) {
+        switchToTurnEscape();
+        break;
       }
-
-      else if (backEdge && !frontEdge) {
-
-        retreatBackward = false;
-
-      }
-
-      else {
-
-        retreatBackward = true;
-
-      }
-
-      if (leftEdge && !rightEdge) {
-
-        turnClockwise = true;
-
-        escapeNeedsTurn = true;
-
-      }
-
-      else if (rightEdge && !leftEdge) {
-
-        turnClockwise = false;
-
-        escapeNeedsTurn = true;
-
-      }
-
-      else {
-
-        escapeNeedsTurn = false;
-
-      }
-
-      edgePhase = EDGE_RETREAT;
-
-      edgePhaseStart = millis();
-
-      Serial.println("[EDGE] Boundary detected!");
-      Serial.println("[EDGE] Starting escape manoeuvre.");
-
-    }
-
-    if (edgePhase == EDGE_RETREAT) {
 
       if (retreatBackward) {
-
-        currentState = "EDGE AVOIDANCE - RETREATING BACKWARD";
-
         moveBackward();
-
       }
-
       else {
-
-        currentState = "EDGE AVOIDANCE - RETREATING FORWARD";
-
         moveForward();
-
       }
 
-      if (millis() - edgePhaseStart >= retreatDuration) {
+      const bool originalEdgeSideClear =
+        retreatBackward ? !frontEdge : !backEdge;
 
-        if (escapeNeedsTurn) {
+      if (elapsed >= MIN_RETREAT_MS && originalEdgeSideClear) {
+        edgePhase = EDGE_TURN;
+        edgePhaseStartMs = millis();
+      }
+      else if (elapsed >= MAX_RETREAT_MS) {
+        switchToTurnEscape();
+      }
 
-          edgePhase = EDGE_TURN;
+      break;
+    }
 
-          edgePhaseStart = millis();
+    case EDGE_TURN: {
 
+      if (millis() - edgePhaseStartMs < TURN_DURATION_MS) {
+        if (turnClockwise) {
+          rotateClockwise();
         }
-
         else {
-
-          edgePhase = EDGE_IDLE;
-
+          rotateCounterClockwise();
         }
-
+      }
+      else {
+        if (countActiveSensors() == 4) {
+          enterBlockedState();
+        }
+        else if (anyEdge) {
+          startEdgeEscape();
+        }
+        else {
+          edgePhase = EDGE_IDLE;
+        }
       }
 
+      break;
     }
 
-    else if (edgePhase == EDGE_TURN) {
+    case EDGE_BLOCKED:
+      stopMotors();
 
-      if (turnClockwise) {
-
-        currentState = "EDGE AVOIDANCE - TURNING CLOCKWISE";
-
-        rotateClockwise();
-
-      }
-
-      else {
-
-        currentState = "EDGE AVOIDANCE - TURNING COUNTERCLOCKWISE";
-
-        rotateCounterClockwise();
-
-      }
-
-      if (millis() - edgePhaseStart >= turnDuration) {
-
+      if (countActiveSensors() < 4) {
         edgePhase = EDGE_IDLE;
-
-        Serial.println("[EDGE] Escape manoeuvre completed.");
-
+        if (anyEdge) {
+          startEdgeEscape();
+        }
       }
+      break;
 
-    }
-
-    else if (!anyEdge && edgePhase == EDGE_IDLE) {
-
-
-      if (opponentDetected) {
-
-        currentState = "OPPONENT DETECTED - ADVANCING";
-
+    case EDGE_IDLE:
+    default:
+      if (anyEdge) {
+        startEdgeEscape();
+      }
+      else if (opponentDetected) {
         moveForward();
-
       }
-
       else {
-
-        currentState = "SEARCHING - ROTATING CLOCKWISE";
-
         rotateClockwise();
-
       }
-
-    }
-
+      break;
   }
+}
 
+void setDrive(bool leftForward, bool rightForward) {
+
+  const bool leftElectricalForward =
+    leftForward ^ LEFT_MOTOR_REVERSED;
+
+  const bool rightElectricalForward =
+    rightForward ^ RIGHT_MOTOR_REVERSED;
+
+  digitalWrite(
+    motorLeftPin1,
+    leftElectricalForward ? HIGH : LOW
+  );
+  digitalWrite(
+    motorLeftPin2,
+    leftElectricalForward ? LOW : HIGH
+  );
+
+  digitalWrite(
+    motorRightPin1,
+    rightElectricalForward ? HIGH : LOW
+  );
+  digitalWrite(
+    motorRightPin2,
+    rightElectricalForward ? LOW : HIGH
+  );
+
+  if (leftForward && rightForward) {
+    motorState = MOTOR_FORWARD;
+  }
+  else if (!leftForward && !rightForward) {
+    motorState = MOTOR_BACKWARD;
+  }
+  else if (leftForward && !rightForward) {
+    motorState = MOTOR_ROTATE_CW;
+  }
   else {
-
-    currentState = "ALGORITHM DISABLED - MOTORS STOPPED";
-
-    edgePhase = EDGE_IDLE;
-
-    stopMotors();
-
+    motorState = MOTOR_ROTATE_CCW;
   }
-
-  if (millis() - lastDebugTime >= debugInterval) {
-
-    lastDebugTime = millis();
-
-    Serial.println();
-    Serial.println("========== ROBOT STATUS ==========");
-
-
-    // SYSTEM
-
-    Serial.print("[SYSTEM] Algorithm: ");
-
-    Serial.println(
-      algorithmEnabled ? "ENABLED" : "DISABLED"
-    );
-
-
-    Serial.println("--- IR EDGE SENSORS ---");
-
-    Serial.print("[IR] Front Left: ");
-
-    Serial.println(
-      frontLeftBorder ? "EDGE DETECTED" : "CLEAR"
-    );
-
-    Serial.print("[IR] Front Right: ");
-
-    Serial.println(
-      frontRightBorder ? "EDGE DETECTED" : "CLEAR"
-    );
-
-    Serial.print("[IR] Back Left: ");
-
-    Serial.println(
-      backLeftBorder ? "EDGE DETECTED" : "CLEAR"
-    );
-
-    Serial.print("[IR] Back Right: ");
-
-    Serial.println(
-      backRightBorder ? "EDGE DETECTED" : "CLEAR"
-    );
-
-
-    Serial.println("--- ULTRASONIC SENSOR ---");
-
-    Serial.print("[ULTRASONIC] Distance: ");
-
-    if (opponentDistance > 0) {
-
-      Serial.print(opponentDistance);
-
-      Serial.println(" cm");
-
-    }
-
-    else {
-
-      Serial.println("NO ECHO");
-
-    }
-
-    Serial.print("[OPPONENT] ");
-
-    Serial.println(
-      opponentDetected ? "DETECTED" : "NOT DETECTED"
-    );
-
-    Serial.println("--- MOVEMENT DECISION ---");
-
-    Serial.print("[STATE] ");
-
-    Serial.println(currentState);
-
-
-    Serial.println("--- MOTOR STATUS ---");
-
-    Serial.print("[MOTOR LEFT] ");
-
-    Serial.println(leftMotorState);
-
-    Serial.print("[MOTOR RIGHT] ");
-
-    Serial.println(rightMotorState);
-
-
-    Serial.println("==================================");
-
-  }
-
 }
 
 void moveForward() {
-
-  digitalWrite(motorLeftPin1, HIGH);
-  digitalWrite(motorLeftPin2, LOW);
-
-  digitalWrite(motorRightPin1, HIGH);
-  digitalWrite(motorRightPin2, LOW);
-
-  leftMotorState = "FORWARD";
-  rightMotorState = "FORWARD";
-
+  setDrive(true, true);
 }
 
 void moveBackward() {
-
-  digitalWrite(motorLeftPin1, LOW);
-  digitalWrite(motorLeftPin2, HIGH);
-
-  digitalWrite(motorRightPin1, LOW);
-  digitalWrite(motorRightPin2, HIGH);
-
-  leftMotorState = "BACKWARD";
-  rightMotorState = "BACKWARD";
-
+  setDrive(false, false);
 }
 
 void rotateClockwise() {
-
-  digitalWrite(motorLeftPin1, HIGH);
-  digitalWrite(motorLeftPin2, LOW);
-
-  digitalWrite(motorRightPin1, LOW);
-  digitalWrite(motorRightPin2, HIGH);
-
-  leftMotorState = "FORWARD";
-  rightMotorState = "BACKWARD";
-
+  setDrive(true, false);
 }
-
 
 void rotateCounterClockwise() {
-
-  digitalWrite(motorLeftPin1, LOW);
-  digitalWrite(motorLeftPin2, HIGH);
-
-  digitalWrite(motorRightPin1, HIGH);
-  digitalWrite(motorRightPin2, LOW);
-
-  leftMotorState = "BACKWARD";
-  rightMotorState = "FORWARD";
-
+  setDrive(false, true);
 }
-
 
 void stopMotors() {
-
   digitalWrite(motorLeftPin1, LOW);
   digitalWrite(motorLeftPin2, LOW);
-
   digitalWrite(motorRightPin1, LOW);
   digitalWrite(motorRightPin2, LOW);
-
-  leftMotorState = "STOPPED";
-  rightMotorState = "STOPPED";
-
+  motorState = MOTOR_STOPPED;
 }
+
+#if DEBUG_ENABLED
+
+void printDebugStatus() {
+
+  if (millis() - lastDebugMs < DEBUG_INTERVAL_MS) {
+    return;
+  }
+
+  if (ultrasonicState != US_IDLE) {
+    return;
+  }
+
+  if (Serial.availableForWrite() < 48) {
+    return;
+  }
+
+  lastDebugMs = millis();
+
+  Serial.print(F("IR=0x"));
+  Serial.print(currentIRMask, HEX);
+  Serial.print(F(" US="));
+
+  if (ultrasonicHasValidReading) {
+    Serial.print(opponentDistance, 1);
+    Serial.print(F("cm"));
+  }
+  else {
+    Serial.print(F("NO_ECHO"));
+  }
+
+  Serial.print(F(" T="));
+  Serial.print(opponentDetected ? 1 : 0);
+  Serial.print(F(" M="));
+
+  switch (motorState) {
+    case MOTOR_FORWARD:
+      Serial.println(F("FWD"));
+      break;
+    case MOTOR_BACKWARD:
+      Serial.println(F("REV"));
+      break;
+    case MOTOR_ROTATE_CW:
+      Serial.println(F("CW"));
+      break;
+    case MOTOR_ROTATE_CCW:
+      Serial.println(F("CCW"));
+      break;
+    default:
+      Serial.println(F("STOP"));
+      break;
+  }
+}
+
+#endif
